@@ -1,6 +1,5 @@
 import re
-import json
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Any
 
 # Default reward constants (can be overridden by config)
 DEFAULT_CORRECT_REWARD = 1.0
@@ -84,46 +83,74 @@ def count_tool_calls(text: str) -> int:
 
 def verify_tool_execution(completion: str) -> Dict[str, Any]:
     """
-    Verifies that tool calls are properly executed (obs follows call).
+    Verifies that tool calls are properly executed in-order.
 
     Returns:
         Dict with:
         - 'num_calls': number of <call> tags
         - 'num_obs': number of <obs> tags
-        - 'complete_calls': number of calls that have corresponding obs
+        - 'complete_calls': number of calls that have corresponding obs before answer
         - 'has_incomplete_calls': whether there are calls without obs
+        - 'has_post_answer_obs': whether an obs appears after the answer
     """
-    # Count call tags
-    call_pattern = r"<\s*call\s*>.*?<\s*/\s*call\s*>"
-    calls = re.findall(call_pattern, completion, re.DOTALL | re.IGNORECASE)
-    num_calls = len(calls)
+    tag_pattern = re.compile(r"<\s*(/?)\s*(call|obs|answer)\s*>", re.IGNORECASE)
+    open_call_tags = 0
+    pending_calls = 0
+    open_obs_tags = 0
+    num_calls = 0
+    num_obs = 0
+    complete_calls = 0
+    answer_seen = False
+    has_post_answer_obs = False
+    malformed_sequence = False
 
-    # Count observation tags
-    obs_pattern = r"<\s*obs\s*>.*?<\s*/\s*obs\s*>"
-    obs_tags = re.findall(obs_pattern, completion, re.DOTALL | re.IGNORECASE)
-    num_obs = len(obs_tags)
+    for match in tag_pattern.finditer(completion):
+        is_closing = bool(match.group(1))
+        tag_name = match.group(2).lower()
 
-    # Check for incomplete calls (call without obs after it)
-    # Split by calls and check if obs follows each call
-    has_incomplete = False
-    if num_calls > 0:
-        # Simple heuristic: if more calls than observations, likely incomplete
-        # More sophisticated: check ordering
-        if num_calls > num_obs:
-            has_incomplete = True
-        else:
-            # Check if all calls have obs after them
-            parts = re.split(r"<\s*call\s*>", completion, flags=re.IGNORECASE)
-            for i, part in enumerate(parts[1:], 1):  # Skip first part (before any call)
-                if "<" not in part or "obs" not in part.lower():
-                    has_incomplete = True
-                    break
+        if tag_name == "call":
+            if is_closing:
+                if open_call_tags > 0:
+                    open_call_tags -= 1
+                    pending_calls += 1
+                else:
+                    malformed_sequence = True
+            else:
+                num_calls += 1
+                open_call_tags += 1
+            continue
+
+        if tag_name == "obs":
+            if is_closing:
+                if open_obs_tags > 0:
+                    open_obs_tags -= 1
+                    if answer_seen:
+                        has_post_answer_obs = True
+                    elif pending_calls > 0:
+                        complete_calls += 1
+                        pending_calls -= 1
+                    else:
+                        malformed_sequence = True
+                else:
+                    malformed_sequence = True
+            else:
+                num_obs += 1
+                open_obs_tags += 1
+            continue
+
+        if tag_name == "answer" and not is_closing:
+            answer_seen = True
+
+    incomplete_calls = pending_calls + open_call_tags + open_obs_tags
+    has_incomplete_calls = incomplete_calls > 0 or has_post_answer_obs or malformed_sequence
 
     return {
         "num_calls": num_calls,
         "num_obs": num_obs,
-        "complete_calls": min(num_calls, num_obs),
-        "has_incomplete_calls": has_incomplete,
+        "complete_calls": complete_calls,
+        "has_incomplete_calls": has_incomplete_calls,
+        "num_incomplete_calls": incomplete_calls,
+        "has_post_answer_obs": has_post_answer_obs,
     }
 
 
@@ -139,10 +166,7 @@ def get_tool_execution_from_metadata(
     if tool_calls is not None and len(tool_calls) > 0:
         return len(tool_calls)
 
-    # Fallback: count <obs> tags as proxy for executed calls
-    obs_pattern = r"<\s*obs\s*>.*?<\s*/\s*obs\s*>"
-    obs_tags = re.findall(obs_pattern, completion, re.DOTALL | re.IGNORECASE)
-    return len(obs_tags)
+    return verify_tool_execution(completion)["complete_calls"]
 
 
 def accuracy_efficiency_reward_func(
@@ -230,7 +254,11 @@ def accuracy_efficiency_reward_func(
 
             # 6. Efficient Bonus: Extra reward for correct answer without tools
             # This strongly incentivizes the model to answer when it knows
-            if num_calls == 0:
+            if (
+                num_calls == 0
+                and exec_info["num_obs"] == 0
+                and not exec_info["has_incomplete_calls"]
+            ):
                 current_reward += efficient_bonus
         else:
             current_reward += wrong_penalty

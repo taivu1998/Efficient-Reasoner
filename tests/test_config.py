@@ -65,6 +65,10 @@ class TestLoadConfig:
             config = load_config(temp_path)
             assert config["project"]["name"] == "test"
             assert config["project"]["seed"] == 123
+            assert config["training"]["gradient_accumulation_steps"] == 4
+            assert config["training"]["logging_steps"] == 10
+            assert config["training"]["save_steps"] == 100
+            assert config["tools"]["max_tool_calls"] == 5
         finally:
             os.unlink(temp_path)
 
@@ -83,6 +87,36 @@ class TestLoadConfig:
             config = load_config(temp_path, validate=False)
             assert config["project"]["name"] == "test"
             assert config["project"]["seed"] == 123
+        finally:
+            os.unlink(temp_path)
+
+    def test_training_defaults_are_applied(self):
+        """Minimal training configs should be normalized with runtime defaults."""
+        custom_config = {
+            "project": {"name": "test", "output_dir": "logs/"},
+            "model": {"name_or_path": "test-model", "max_seq_length": 2048},
+            "training": {
+                "learning_rate": 1e-4,
+                "batch_size": 4,
+                "num_generations": 8,
+                "max_steps": 100,
+                "beta": 0.1,
+            },
+            "rewards": {},
+        }
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+            yaml.dump(custom_config, f)
+            temp_path = f.name
+
+        try:
+            config = load_config(temp_path)
+            assert config["project"]["seed"] == 42
+            assert config["training"]["gradient_accumulation_steps"] == 4
+            assert config["training"]["logging_steps"] == 10
+            assert config["training"]["save_steps"] == 100
+            assert config["data"]["dataset_name"] == "hotpot_qa"
+            assert config["data"]["max_samples"] is None
         finally:
             os.unlink(temp_path)
 

@@ -3,7 +3,6 @@ import gc
 import logging
 import torch
 from typing import Optional, Tuple, Dict, Any
-from peft import PeftModel, get_peft_model, LoraConfig
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 logger = logging.getLogger("EfficientReasoning")
@@ -44,6 +43,19 @@ class DeviceError(Exception):
     pass
 
 
+def _import_peft():
+    """Import PEFT lazily so non-LoRA code paths remain importable."""
+    try:
+        from peft import LoraConfig, PeftModel, get_peft_model
+    except ImportError as exc:
+        raise ModelLoadError(
+            "PEFT is required for LoRA training or adapter loading. "
+            "Install it with `pip install peft>=0.12.0`."
+        ) from exc
+
+    return PeftModel, get_peft_model, LoraConfig
+
+
 def get_device() -> str:
     """
     Get the best available device for model inference/training.
@@ -69,7 +81,7 @@ def validate_config_for_loading(config: dict) -> None:
     Raises:
         ValueError: If configuration is invalid
     """
-    required_fields = ["model", "lora", "project"]
+    required_fields = ["model", "project"]
     for field in required_fields:
         if field not in config:
             raise ValueError(f"Missing required config section: {field}")
@@ -241,6 +253,7 @@ def _load_with_transformers(
     _configure_tokenizer(tokenizer, model)
 
     if for_training:
+        _, get_peft_model, LoraConfig = _import_peft()
         lora_config = config.get("lora", {})
         lora_cfg = LoraConfig(
             r=lora_config.get("r", 16),
@@ -325,6 +338,7 @@ def _load_inference_unsloth(checkpoint_path: str, config: dict, is_adapter: bool
     load_in_4bit = config["model"].get("load_in_4bit", True)
 
     if is_adapter:
+        PeftModel, _, _ = _import_peft()
         base_model_name = config["model"]["name_or_path"]
         model, tokenizer = FastLanguageModel.from_pretrained(
             model_name=base_model_name,
@@ -356,6 +370,7 @@ def _load_inference_transformers(
     torch_dtype = torch.float16 if device in ("cuda", "mps") else torch.float32
 
     if is_adapter:
+        PeftModel, _, _ = _import_peft()
         base_model_name = config["model"]["name_or_path"]
         tokenizer = AutoTokenizer.from_pretrained(
             base_model_name, trust_remote_code=True

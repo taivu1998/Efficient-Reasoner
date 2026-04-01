@@ -12,6 +12,7 @@ from src.rewards import (
     validate_xml_structure,
     count_tool_calls,
     accuracy_efficiency_reward_func,
+    verify_tool_execution,
 )
 
 
@@ -158,6 +159,52 @@ class TestRewardFunction:
         rewards = accuracy_efficiency_reward_func(completions, ground_truth)
         assert len(rewards) == 2
         assert rewards[0] > rewards[1]  # First is correct, second is wrong
+
+    def test_post_answer_observation_is_penalized(self):
+        """Observations after the final answer should not count as valid execution."""
+        completion = (
+            "<thought>Need info</thought>"
+            "<call>search</call>"
+            "<answer>Paris</answer>"
+            "<obs>late info</obs>"
+        )
+        rewards = accuracy_efficiency_reward_func([completion], ["Paris"])
+        assert rewards[0] == pytest.approx(0.9)
+
+    def test_verify_tool_execution_detects_late_observation(self):
+        completion = (
+            "<call>search</call>"
+            "<answer>Paris</answer>"
+            "<obs>late info</obs>"
+        )
+        exec_info = verify_tool_execution(completion)
+        assert exec_info["num_calls"] == 1
+        assert exec_info["num_obs"] == 1
+        assert exec_info["complete_calls"] == 0
+        assert exec_info["has_incomplete_calls"]
+        assert exec_info["has_post_answer_obs"]
+
+    def test_orphan_observation_does_not_get_efficient_bonus(self):
+        """Malformed no-call traces should not be treated as efficient direct answers."""
+        completion = "<obs>orphan</obs><answer>Paris</answer>"
+        rewards = accuracy_efficiency_reward_func([completion], ["Paris"])
+        assert rewards[0] == pytest.approx(0.9)
+
+    def test_unclosed_call_is_marked_incomplete(self):
+        """An opening call tag without a closing tag should stay penalized."""
+        completion = "<call>search<answer>Paris</answer>"
+        exec_info = verify_tool_execution(completion)
+        assert exec_info["num_calls"] == 1
+        assert exec_info["num_obs"] == 0
+        assert exec_info["complete_calls"] == 0
+        assert exec_info["has_incomplete_calls"]
+        assert exec_info["num_incomplete_calls"] == 1
+
+    def test_unclosed_call_does_not_get_efficient_bonus(self):
+        """Malformed call starts should never look like clean direct answers."""
+        completion = "<call>search<answer>Paris</answer>"
+        rewards = accuracy_efficiency_reward_func([completion], ["Paris"])
+        assert rewards[0] == pytest.approx(0.9)
 
 
 if __name__ == "__main__":

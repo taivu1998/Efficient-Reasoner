@@ -55,8 +55,8 @@ Homepage = "https://github.com/yourusername/EfficientReasoning-GRPO"
 Repository = "https://github.com/yourusername/EfficientReasoning-GRPO"
 
 [project.scripts]
-efficient-reasoning-train = "scripts.train:main"
-efficient-reasoning-inference = "scripts.inference:main"
+efficient-reasoning-train = "src.grpo_training:main"
+efficient-reasoning-inference = "src.agentic_inference:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
