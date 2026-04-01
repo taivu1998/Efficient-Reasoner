@@ -1,21 +1,17 @@
-"""
-Phase 3: Evaluation Benchmark
+"""Phase 3: Evaluation Benchmark."""
 
-Runs the test set through different model configurations and collects metrics
-for the Pareto frontier analysis.
-"""
-
-import sys
 import os
 import gc
 import json
 import argparse
 import logging
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
 from dataclasses import dataclass, asdict
+
 from tqdm import tqdm
 import torch
 
+from src.agentic_inference import run_agentic_inference
 from src.config_parser import load_config
 from src.dataset import load_evaluation_dataset
 from src.model_utils import (
@@ -23,9 +19,8 @@ from src.model_utils import (
     load_model_and_tokenizer,
     cleanup_model,
 )
-from src.rewards import is_correct, extract_xml_tag, count_tool_calls
+from src.rewards import is_correct
 from src.mock_env import MockSearchEnv
-from scripts.inference import run_agentic_inference
 
 logger = logging.getLogger("EfficientReasoning")
 
@@ -106,7 +101,7 @@ def evaluate_model(
     max_samples: Optional[int] = None,
     max_steps: int = 5,
     verbose: bool = False,
-    cache_results_every: int = 10,
+    env: Optional[MockSearchEnv] = None,
 ) -> BenchmarkResults:
     """
     Evaluate a model on the benchmark dataset.
@@ -118,7 +113,7 @@ def evaluate_model(
         max_samples: Maximum number of samples to evaluate
         max_steps: Maximum agentic steps per question
         verbose: Whether to print progress
-        cache_results_every: Save intermediate results every N samples
+        env: Optional shared environment for tool execution
 
     Returns:
         BenchmarkResults with aggregated metrics
@@ -127,6 +122,7 @@ def evaluate_model(
     correct_count = 0
     total_tool_calls = 0
     total_tokens = 0
+    env = env or MockSearchEnv()
 
     num_samples = min(len(dataset), max_samples) if max_samples else len(dataset)
 
@@ -141,7 +137,12 @@ def evaluate_model(
 
         try:
             prediction, trace, num_calls = run_agentic_inference(
-                model, tokenizer, question, max_steps=max_steps, verbose=False
+                model,
+                tokenizer,
+                question,
+                max_steps=max_steps,
+                verbose=False,
+                env=env,
             )
         except Exception as e:
             logger.warning(f"Inference failed for sample {i}: {e}")
@@ -220,6 +221,7 @@ def run_benchmark(
 
     eval_config = config.get("evaluation", {})
     cache_enabled = use_cache and eval_config.get("cache_results", True)
+    env = MockSearchEnv()
 
     for model_name, checkpoint_path in checkpoints.items():
         print(f"\n{'=' * 60}")
@@ -266,6 +268,7 @@ def run_benchmark(
             max_samples=max_samples,
             max_steps=max_steps,
             verbose=True,
+            env=env,
         )
         results.model_name = model_name
 

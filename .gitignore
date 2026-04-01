@@ -68,6 +68,10 @@ htmlcov/
 # Claude (local settings)
 .claude/
 
+# Local analysis notes
+CODEBASE_UNDERSTANDING.local.md
+IMPROVEMENT_PLAN.local.md
+
 # Secrets (never commit these)
 .env
 *.env

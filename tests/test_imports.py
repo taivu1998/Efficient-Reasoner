@@ -3,6 +3,7 @@
 import pytest
 import sys
 import os
+import importlib.util
 
 # Add project root to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -74,6 +75,20 @@ class TestImports:
         assert callable(get_generation_config)
         assert isinstance(SPECIAL_TOKENS, list)
 
+    def test_import_agentic_inference(self):
+        """Test importing the shared inference module."""
+        from src.agentic_inference import run_agentic_inference, run_batch_inference
+
+        assert callable(run_agentic_inference)
+        assert callable(run_batch_inference)
+
+    def test_import_grpo_training_helpers(self):
+        """Training helpers should be importable without TRL at module import time."""
+        from src.grpo_training import create_trainer_kwargs, resolve_resume_checkpoint
+
+        assert callable(create_trainer_kwargs)
+        assert callable(resolve_resume_checkpoint)
+
     def test_import_src_package(self):
         """Test importing from src package."""
         from src import (
@@ -117,11 +132,15 @@ class TestDependencies:
 
     def test_trl_available(self):
         """Test TRL is available."""
+        if importlib.util.find_spec("trl") is None:
+            pytest.skip("trl is not installed in this environment")
         import trl
         assert hasattr(trl, 'GRPOTrainer')
 
     def test_peft_available(self):
         """Test PEFT is available."""
+        if importlib.util.find_spec("peft") is None:
+            pytest.skip("peft is not installed in this environment")
         import peft
         assert hasattr(peft, 'PeftModel')
 

@@ -4,8 +4,76 @@ import os
 import logging
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass
+from copy import deepcopy
 
 logger = logging.getLogger("EfficientReasoning")
+
+DEFAULT_CONFIG_VALUES = {
+    "project": {
+        "seed": 42,
+    },
+    "model": {
+        "load_in_4bit": True,
+    },
+    "lora": {
+        "r": 16,
+        "lora_alpha": 32,
+        "lora_dropout": 0.05,
+        "target_modules": [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+    },
+    "data": {
+        "dataset_name": "hotpot_qa",
+        "subset": "distractor",
+        "max_samples": None,
+        "fallback_on_error": True,
+    },
+    "training": {
+        "gradient_accumulation_steps": 4,
+        "logging_steps": 10,
+        "save_steps": 100,
+        "save_total_limit": 3,
+        "lr_scheduler": "cosine",
+        "warmup_ratio": 0.1,
+        "report_to": "none",
+        "resume_from_checkpoint": None,
+    },
+    "tools": {
+        "enabled": True,
+        "max_tool_calls": 5,
+        "timeout_seconds": 30,
+    },
+    "sft": {
+        "learning_rate": 2e-5,
+        "batch_size": 4,
+        "gradient_accumulation_steps": 2,
+        "num_epochs": 3,
+        "warmup_ratio": 0.1,
+        "max_seq_length": 1024,
+        "save_total_limit": 3,
+        "resume_from_checkpoint": None,
+    },
+    "inference": {
+        "max_steps": 5,
+        "max_new_tokens": 256,
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "repetition_penalty": 1.1,
+    },
+    "evaluation": {
+        "max_samples": 100,
+        "max_steps": 5,
+        "output_dir": "eval/results",
+        "cache_results": True,
+    },
+}
 
 
 @dataclass
@@ -25,9 +93,12 @@ class ConfigValidator:
     REQUIRED_TRAINING_FIELDS = [
         "learning_rate",
         "batch_size",
+        "gradient_accumulation_steps",
         "max_steps",
         "num_generations",
         "beta",
+        "logging_steps",
+        "save_steps",
     ]
     REQUIRED_PROJECT_FIELDS = ["name", "output_dir"]
 
@@ -42,9 +113,13 @@ class ConfigValidator:
         self._validate_project(config.get("project", {}))
         self._validate_model(config.get("model", {}))
         self._validate_training(config.get("training", {}))
+        self._validate_data(config.get("data", {}))
         self._validate_rewards(config.get("rewards", {}))
         self._validate_lora(config.get("lora", {}))
         self._validate_tools(config.get("tools", {}))
+        self._validate_sft(config.get("sft", {}))
+        self._validate_inference(config.get("inference", {}))
+        self._validate_evaluation(config.get("evaluation", {}))
 
         return self.errors
 
@@ -121,14 +196,18 @@ class ConfigValidator:
                 )
 
         # Validate batch_size
-        if "batch_size" in config:
-            bs = config["batch_size"]
-            if not isinstance(bs, int):
-                self._add_error("training.batch_size", "Must be an integer")
-            elif bs < 1:
-                self._add_error("training.batch_size", "Must be >= 1")
-            elif bs > 32:
-                self._add_error("training.batch_size", "Very large (>32)", "warning")
+        for field in ["batch_size", "gradient_accumulation_steps"]:
+            if field not in config:
+                continue
+            value = config[field]
+            if not isinstance(value, int):
+                self._add_error(f"training.{field}", "Must be an integer")
+            elif value < 1:
+                self._add_error(f"training.{field}", "Must be >= 1")
+            elif value > 32 and field == "batch_size":
+                self._add_error(
+                    f"training.{field}", "Very large (>32)", "warning"
+                )
 
         # Validate num_generations
         if "num_generations" in config:
@@ -161,7 +240,7 @@ class ConfigValidator:
                 self._add_error("training.max_steps", "Must be >= 1")
 
         # Validate logging_steps and save_steps
-        for field in ["logging_steps", "save_steps"]:
+        for field in ["logging_steps", "save_steps", "save_total_limit"]:
             if field in config:
                 val = config[field]
                 if not isinstance(val, int):
@@ -192,6 +271,27 @@ class ConfigValidator:
                 self._add_error(
                     "training.report_to", f"Must be one of {valid_options}", "warning"
                 )
+
+    def _validate_data(self, config: Dict):
+        if not config:
+            return
+
+        for field in ["dataset_name", "subset"]:
+            if field in config and not isinstance(config[field], str):
+                self._add_error(f"data.{field}", "Must be a string")
+
+        if "max_samples" in config:
+            max_samples = config["max_samples"]
+            if max_samples is not None:
+                if not isinstance(max_samples, int):
+                    self._add_error("data.max_samples", "Must be an integer")
+                elif max_samples < 1:
+                    self._add_error("data.max_samples", "Must be >= 1")
+
+        if "fallback_on_error" in config and not isinstance(
+            config["fallback_on_error"], bool
+        ):
+            self._add_error("data.fallback_on_error", "Must be boolean")
 
     def _validate_rewards(self, config: Dict):
         # Validate reward weights
@@ -275,6 +375,90 @@ class ConfigValidator:
             elif mtc > 10:
                 self._add_error("tools.max_tool_calls", "Very high (>10)", "warning")
 
+        if "timeout_seconds" in config:
+            timeout = config["timeout_seconds"]
+            if not isinstance(timeout, int):
+                self._add_error("tools.timeout_seconds", "Must be an integer")
+            elif timeout < 1:
+                self._add_error("tools.timeout_seconds", "Must be >= 1")
+
+    def _validate_sft(self, config: Dict):
+        if not config:
+            return
+
+        for field in [
+            "batch_size",
+            "gradient_accumulation_steps",
+            "num_epochs",
+            "max_seq_length",
+            "save_total_limit",
+        ]:
+            if field in config:
+                value = config[field]
+                if not isinstance(value, int):
+                    self._add_error(f"sft.{field}", "Must be an integer")
+                elif value < 1:
+                    self._add_error(f"sft.{field}", "Must be >= 1")
+
+        for field in ["learning_rate", "warmup_ratio"]:
+            if field in config and not isinstance(config[field], (int, float)):
+                self._add_error(f"sft.{field}", "Must be a number")
+
+    def _validate_inference(self, config: Dict):
+        if not config:
+            return
+
+        for field in ["max_steps", "max_new_tokens"]:
+            if field in config:
+                value = config[field]
+                if not isinstance(value, int):
+                    self._add_error(f"inference.{field}", "Must be an integer")
+                elif value < 1:
+                    self._add_error(f"inference.{field}", "Must be >= 1")
+
+        for field in ["temperature", "top_p", "repetition_penalty"]:
+            if field in config and not isinstance(config[field], (int, float)):
+                self._add_error(f"inference.{field}", "Must be a number")
+
+    def _validate_evaluation(self, config: Dict):
+        if not config:
+            return
+
+        for field in ["max_samples", "max_steps"]:
+            if field in config:
+                value = config[field]
+                if not isinstance(value, int):
+                    self._add_error(f"evaluation.{field}", "Must be an integer")
+                elif value < 1:
+                    self._add_error(f"evaluation.{field}", "Must be >= 1")
+
+        if "output_dir" in config and not isinstance(config["output_dir"], str):
+            self._add_error("evaluation.output_dir", "Must be a string")
+
+        if "cache_results" in config and not isinstance(config["cache_results"], bool):
+            self._add_error("evaluation.cache_results", "Must be boolean")
+
+
+def apply_config_defaults(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a normalized config with repo defaults applied."""
+    normalized = deepcopy(config or {})
+    required_sections = set(ConfigValidator.REQUIRED_SECTIONS)
+
+    for section, section_defaults in DEFAULT_CONFIG_VALUES.items():
+        if section not in normalized:
+            if section in required_sections:
+                continue
+            normalized[section] = deepcopy(section_defaults)
+            continue
+
+        if not isinstance(normalized[section], dict):
+            continue
+
+        for key, value in section_defaults.items():
+            normalized[section].setdefault(key, deepcopy(value))
+
+    return normalized
+
 
 def load_config(config_path: str, validate: bool = True) -> Dict[str, Any]:
     """
@@ -296,6 +480,8 @@ def load_config(config_path: str, validate: bool = True) -> Dict[str, Any]:
 
     with open(config_path, "r") as f:
         config = yaml.safe_load(f)
+
+    config = apply_config_defaults(config)
 
     if validate:
         validator = ConfigValidator()
